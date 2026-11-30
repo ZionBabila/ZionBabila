@@ -1,0 +1,3 @@
+firmware/PcRemotePower/config.h
+firmware/.pio/
+pc-agent/*.log
