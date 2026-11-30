@@ -16,6 +16,43 @@ with a Telegram bot. You don't need to open any ports on your router, and only y
    (turn ON)            (ON, OFF, force OFF, reset)      (clean shutdown, sleep, restart, lock)
 ```
 
+## ⭐ Quick setup: ESP32-C3 Super Mini + HP Z2 G9 (no extra parts)
+
+The simplest version needs **only the Super Mini and a USB-C cable**:
+
+```
+ HP Z2 G9  ── Ethernet cable ──►  Router  ◄── Wi-Fi ──  ESP32-C3 Super Mini
+    ▲                                                        │
+    └──────────────── USB-C cable (power + COM port) ────────┘
+```
+- **Turn ON:** Wake-on-LAN, sent over Wi-Fi to your router and then down the PC's Ethernet cable.
+- **Shut down / restart / sleep / lock:** the ESP32 sends the command through the USB cable to `pc-serial-agent.ps1`.
+- No RS232 module and no wires inside the PC.
+
+**Why not plug an Ethernet cable from the ESP32 into the PC?** The Super Mini has no Ethernet port.
+The PC's Ethernet port also has to stay connected to the router for internet and for Wake-on-LAN.
+
+**The USB port must stay powered when the PC is off.** Otherwise the ESP32 turns off too and can't wake the PC. Test it:
+shut the PC down. If the Super Mini's LED stays on and the bot still answers `/status`, the port works. If it doesn't:
+- Try a different USB port on the back. In the HP BIOS, look for USB power or charging settings in S4/S5 / off state.
+- Or power the Super Mini from a **phone charger**. Then use the RS232 module for the agent link (set `PC_LINK_RS232`,
+  module TXD→GPIO20, RXD→GPIO21), or skip the agent: `/on` still works, and the shutdown commands won't.
+
+**HP Z2 G9 BIOS (press F10 at boot):**
+- *Advanced → Power Management Options*: **disable "S5 Maximum Power Savings"**. While it is on, the network card has no power when the PC is off, so Wake-on-LAN can't work.
+- *Advanced → Built-In Device Options*: **Wake On LAN = Boot to Hard Drive**.
+- Then do the Windows steps in **Setup → B** below (network adapter wake settings, and turn off Fast Startup).
+
+**Arduino IDE settings for the Super Mini:**
+Board **"ESP32C3 Dev Module"**, *USB CDC On Boot*: **Enabled**. If upload fails, hold **BOOT**, tap **RESET**, then upload.
+Keep `PC_LINK = PC_LINK_USB` (the default) in `config.h`. Windows will show the Super Mini as a new COM port;
+pass that port to the agent with `-Port COMx`. While `PC_LINK_USB` is set, the Serial Monitor shows no debug output,
+because the USB port is being used for the agent.
+
+**Power button wiring on the HP:** HP uses its own front-panel connector, not the standard PWR_SW pins.
+With Wake-on-LAN working you don't need it. If you still want it (e.g. for `/forceoff` when Windows freezes), find the two
+power-switch wires with a multimeter, connect the optocoupler as in section 1 below, and set `PIN_POWER_BTN 3`.
+
 ## What each part does
 
 | Method | Turn ON | Clean shutdown | Sleep / Lock / Restart | Force OFF / Reset | Works when Windows is frozen |
@@ -48,7 +85,7 @@ The ESP32 **must stay powered while the PC is off**, or it can't turn the PC on.
 On the motherboard, find the front-panel header pins `PWR_SW` (also called `PWRBTN` or `POWER SW`). Your manual shows the layout.
 
 ```
-ESP32 GPIO32 ──[330Ω]──► PC817 pin1 (anode)           PC817 pin4 (collector) ──► PWR_SW +  (the pin that is NOT ground)
+ESP32 GPIO3  ──[330Ω]──► PC817 pin1 (anode)           PC817 pin4 (collector) ──► PWR_SW +  (the pin that is NOT ground)
 ESP32 GND    ──────────► PC817 pin2 (cathode)         PC817 pin3 (emitter)   ──► PWR_SW −  (ground pin)
 ```
 - Keep the case power button connected **in parallel**: use the Y-splitter on the same two pins.
@@ -56,23 +93,25 @@ ESP32 GND    ──────────► PC817 pin2 (cathode)         PC81
 - The optocoupler keeps the ESP32 and the PC electrically separated, which is safe.
 
 ### 2. Reset button (optional)
-The same circuit using **GPIO33**, connected to the `RESET_SW` pins.
+The same circuit using **GPIO4**, connected to the `RESET_SW` pins.
 
 ### 3. Power LED sense (optional, best way to know if the PC is on)
 ```
-PWR_LED + ──► PC817 pin1        PC817 pin4 ──► ESP32 GPIO35 ──[10kΩ]── 3.3V
+PWR_LED + ──► PC817 pin1        PC817 pin4 ──► ESP32 GPIO1 (internal pull-up)
 PWR_LED − ──► PC817 pin2        PC817 pin3 ──► ESP32 GND
 ```
-Then set `#define PIN_PWR_LED 35` in `config.h`.
+Then set `#define PIN_PWR_LED 1` in `config.h`.
 Without this sensor, the ESP32 decides whether the PC is on by asking the PC agent over RS232, or by checking whether a network port on the PC answers.
 
 ### 4. RS232 module
-| MAX3232 module | ESP32 DevKit | WT32-ETH01 |
+| MAX3232 module | ESP32-C3 Super Mini | ESP32 DevKit |
 |---|---|---|
 | VCC | 3.3V | 3.3V |
 | GND | GND | GND |
-| TXD | GPIO16 (RX2) | GPIO5 |
-| RXD | GPIO17 (TX2) | GPIO17 |
+| TXD | GPIO20 | GPIO16 |
+| RXD | GPIO21 | GPIO17 |
+
+Set `PC_LINK` to `PC_LINK_RS232` and `PIN_RS232_RX/TX` in `config.h`.
 
 Connect the module's DB9 to the PC's **COM port** with a serial cable.
 - Power the module with **3.3 V**, not 5 V. The ESP32 pins are 3.3 V only.

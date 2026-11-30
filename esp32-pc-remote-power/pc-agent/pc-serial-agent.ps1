@@ -1,8 +1,9 @@
 <#
   PC Remote Power - serial agent (Windows)
 
-  Listens on a COM port for commands from the ESP32 (through the RS232 module)
+  Listens on a COM port for commands from the ESP32
   and runs them on this PC.
+  Works with the ESP32's own USB port (ESP32-C3 Super Mini) or an RS232 module.
 
   Protocol (one line each, 9600 8N1):
      ESP32 -> PC : CMD:PING | CMD:SHUTDOWN | CMD:RESTART | CMD:SLEEP | CMD:HIBERNATE | CMD:LOCK
@@ -43,6 +44,9 @@ while ($true) {
         $sp = New-Object System.IO.Ports.SerialPort $Port, $Baud, "None", 8, "One"
         $sp.NewLine = "`n"
         $sp.ReadTimeout = 2000
+        # Keep DTR/RTS low: on ESP32 native USB these lines can reset the chip.
+        $sp.DtrEnable = $false
+        $sp.RtsEnable = $false
         $sp.Open()
         Write-Log "Listening on $Port @ $Baud"
 

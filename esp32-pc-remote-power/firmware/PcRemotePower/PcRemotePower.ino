@@ -8,13 +8,15 @@
 //    * Wake-on-LAN magic packet over the network (Ethernet)
 //    * Optocoupler on the motherboard POWER switch pins  (press / hold)
 //    * Optocoupler on the motherboard RESET switch pins  (optional)
-//    * RS232 (MAX3232 module) -> PC COM port, talking to pc-serial-agent.ps1
-//      for clean shutdown / restart / sleep / hibernate / lock
+//    * Serial link to pc-serial-agent.ps1 on the PC - either the ESP32's own
+//      USB port (Super Mini) or an RS232 module - for clean shutdown /
+//      restart / sleep / hibernate / lock
 //
 //  Libraries (Arduino Library Manager):
 //    - UniversalTelegramBot  (by Brian Lough)
 //    - ArduinoJson           (by Benoit Blanchon, v6 or v7)
-//  Board: "ESP32 Dev Module" (or "WT32-ETH01 Ethernet Module")
+//  Board: "ESP32C3 Dev Module" for the C3 Super Mini
+//         (Tools -> USB CDC On Boot: Enabled), or "ESP32 Dev Module".
 // ============================================================================
 
 #if __has_include("config.h")
@@ -37,8 +39,16 @@ WiFiClientSecure secureClient;
 UniversalTelegramBot bot(BOT_TOKEN, secureClient);
 WiFiUDP udp;
 
-#if USE_RS232
-HardwareSerial PcSerial(2);
+// Link to the PC agent. With PC_LINK_USB the ESP32's own USB port is the
+// link, so debug logging is switched off (it would go to the agent).
+#if PC_LINK == PC_LINK_USB
+  #define PcSerial Serial
+  #define LOG(x) do {} while (0)
+#else
+  #define LOG(x) Serial.println(x)
+  #if PC_LINK == PC_LINK_RS232
+    #define PcSerial Serial1
+  #endif
 #endif
 
 volatile bool netUp = false;
@@ -61,12 +71,12 @@ void onNetEvent(arduino_event_id_t event) {
     case ARDUINO_EVENT_WIFI_STA_GOT_IP:
     case ARDUINO_EVENT_ETH_GOT_IP:
       netUp = true;
-      Serial.println("[net] connected");
+      LOG("[net] connected");
       break;
     case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
     case ARDUINO_EVENT_ETH_DISCONNECTED:
       netUp = false;
-      Serial.println("[net] disconnected");
+      LOG("[net] disconnected");
       break;
     default:
       break;
@@ -131,7 +141,7 @@ bool sendWakeOnLan() {
       }
     }
   }
-  Serial.println("[wol] magic packet sent");
+  LOG("[wol] magic packet sent");
   return true;
 }
 
@@ -146,11 +156,11 @@ void pressPin(int pin, unsigned long ms) {
 }
 
 // ============================================================================
-//  RS232 link to the PC agent
+//  Serial link (USB or RS232) to the PC agent
 // ============================================================================
 // Sends "CMD:<name>" and waits for "OK:<name>" (or PONG for PING).
 bool pcAgentCommand(const String& cmd, unsigned long timeoutMs = 1500) {
-#if USE_RS232
+#if PC_LINK != PC_LINK_NONE
   while (PcSerial.available()) PcSerial.read();   // flush old data
   PcSerial.print("CMD:" + cmd + "\n");
   String expect = (cmd == "PING") ? String("PONG") : String("OK:") + cmd;
@@ -233,15 +243,15 @@ void scheduleCheck(const String& chatId, bool expectOn, unsigned long afterMs) {
 
 String statusText() {
   String s = pcIsOn() ? "🟢 PC is ON" : "⚫ PC is OFF";
-#if USE_RS232
-  s += pcAgentAlive() ? "\n🔌 PC agent (RS232): connected" : "\n🔌 PC agent (RS232): not answering";
+#if PC_LINK != PC_LINK_NONE
+  s += pcAgentAlive() ? "\n🔌 PC agent: connected" : "\n🔌 PC agent: not answering";
 #endif
   s += "\n📶 ESP32 IP: " + localIP().toString();
   s += "\n⏱ ESP32 uptime: " + String(millis() / 60000) + " min";
   return s;
 }
 
-// Graceful action via RS232 agent; returns true if the agent confirmed it.
+// Graceful action via the PC agent; returns true if the agent confirmed it.
 bool agentAction(const String& chatId, const String& cmd, const String& okText) {
   if (pcAgentCommand(cmd)) {
     bot.sendMessage(chatId, okText);
@@ -292,19 +302,19 @@ void handleCommand(const String& chatId, String cmd) {
   }
   else if (cmd == "/sleep") {
     if (!agentAction(chatId, "SLEEP", "😴 PC is going to sleep..."))
-      bot.sendMessage(chatId, "❌ PC agent (RS232) is not answering.");
+      bot.sendMessage(chatId, "❌ PC agent is not answering.");
   }
   else if (cmd == "/hibernate") {
     if (!agentAction(chatId, "HIBERNATE", "💤 PC is hibernating..."))
-      bot.sendMessage(chatId, "❌ PC agent (RS232) is not answering.");
+      bot.sendMessage(chatId, "❌ PC agent is not answering.");
   }
   else if (cmd == "/restart") {
     if (!agentAction(chatId, "RESTART", "🔄 PC is restarting..."))
-      bot.sendMessage(chatId, "❌ PC agent (RS232) is not answering. Use /reset for a hard reset.");
+      bot.sendMessage(chatId, "❌ PC agent is not answering. Use /reset for a hard reset.");
   }
   else if (cmd == "/lock") {
     if (!agentAction(chatId, "LOCK", "🔒 PC locked."))
-      bot.sendMessage(chatId, "❌ PC agent (RS232) is not answering.");
+      bot.sendMessage(chatId, "❌ PC agent is not answering.");
   }
   else if (cmd == "/forceoff") {
     askConfirm(chatId, "⚠️ Force OFF holds the power button for 6 s. Unsaved work is lost. Continue?", "/forceoff_yes");
@@ -339,11 +349,11 @@ void handleUpdates(int count) {
     telegramMessage& m = bot.messages[i];
     if (m.type == "callback_query") bot.answerCallbackQuery(m.query_id);
     if (!isAllowed(m.chat_id)) {
-      Serial.println("[bot] rejected chat id " + m.chat_id);
+      LOG("[bot] rejected chat id " + m.chat_id);
       bot.sendMessage(m.chat_id, "⛔ Not authorized. Your chat id: " + m.chat_id);
       continue;
     }
-    Serial.println("[bot] " + m.from_name + ": " + m.text);
+    LOG("[bot] " + m.from_name + ": " + m.text);
     handleCommand(m.chat_id, m.text);
   }
 }
@@ -378,19 +388,19 @@ void notifyAll(const String& text) {
 
 // ============================================================================
 void setup() {
-  Serial.begin(115200);
+  Serial.begin(115200);   // USB (debug log, or the PC agent link)
   delay(200);
-  Serial.println("\n=== PC Remote Power ===");
+  LOG("\n=== PC Remote Power ===");
 
   // Optocoupler outputs: LOW = not pressed. Set before anything else so
   // the PC never sees a "press" while the ESP32 boots.
   if (PIN_POWER_BTN >= 0) { pinMode(PIN_POWER_BTN, OUTPUT); digitalWrite(PIN_POWER_BTN, LOW); }
   if (PIN_RESET_BTN >= 0) { pinMode(PIN_RESET_BTN, OUTPUT); digitalWrite(PIN_RESET_BTN, LOW); }
 #if PIN_PWR_LED >= 0
-  pinMode(PIN_PWR_LED, INPUT);   // external 10k pull-up to 3.3V
+  pinMode(PIN_PWR_LED, INPUT_PULLUP);   // add external 10k on input-only pins (GPIO34-39)
 #endif
 
-#if USE_RS232
+#if PC_LINK == PC_LINK_RS232
   PcSerial.begin(RS232_BAUD, SERIAL_8N1, PIN_RS232_RX, PIN_RS232_TX);
 #endif
 
